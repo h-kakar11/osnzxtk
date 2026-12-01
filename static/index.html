@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NZXT Panel</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header>
+  <b>NZXT Function Elite TKL</b>
+  <span id="status" class="pill">…</span>
+  <label>Active profile <select id="profile"><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option></select></label>
+  <button id="refresh">Re-read keyboard</button>
+</header>
+<div id="cam" hidden>NZXT CAM is running and may block the keyboard. <button id="camclose">Close CAM</button></div>
+<nav id="tabs"></nav>
+<div id="kbwrap"><div id="kb"></div><div class="row"><button id="selall">All</button><button id="selnone">None</button><span id="selinfo"></span></div></div>
+
+<section id="t-Lighting">
+  <div class="row"><label>Zone <select id="l-zone"><option>keys</option><option>perimeter</option></select></label>
+    <label>Brightness keys <input type="range" id="b-keys" min="0" max="100"></label>
+    <label>perimeter <input type="range" id="b-perimeter" min="0" max="100"></label></div>
+  <div class="row">
+    <label>Mode <select id="l-mode"></select></label><label>Colours from <select id="l-source"></select></label>
+    <label>Speed <input type="range" id="l-speed" min="5" max="100" value="70"></label>
+    <label>Size <input type="range" id="l-size" min="1" max="10" value="1"></label>
+    <label>Direction <select id="l-dir"></select></label>
+  </div>
+  <div class="row"><span id="l-cols"></span><button id="l-addcol">+ colour</button><button id="l-delcol">− colour</button></div>
+  <div class="row"><button id="l-add">Add layer for selected keys</button><button id="l-clear">Clear layers</button>
+    <button id="l-apply" class="go">Apply &amp; save to profile</button><button id="l-off">Turn zone off</button></div>
+  <div id="l-list"></div>
+  <p class="note">Each layer covers the selected keys. Apply writes every layer listed and replaces what is stored. Live effects use their own flicker-safe rate limits.</p>
+</section>
+
+<section id="t-Live">
+  <div class="row"><select id="fx"></select><button id="fx-start" class="go">Start</button><button id="fx-pause">Pause/resume</button><button id="fx-stop">Stop</button></div>
+  <div id="fx-opts"></div>
+  <p class="note">Live frames are not saved. Stop reloads the stored profile. Effects are Python files in <code>effects/</code>.</p>
+</section>
+
+<section id="t-Reactive">
+  <div class="row"><label>Kind <select id="r-kind"></select></label><label>Trigger <select id="r-trig"></select></label>
+    <label>Colours from <select id="r-source"></select></label>
+    <label>Speed <input type="range" id="r-speed" min="5" max="100" value="70"></label>
+    <label>Size <input type="range" id="r-size" min="1" max="10" value="3"></label></div>
+  <div class="row"><span id="r-cols"></span><button id="r-addcol">+ colour</button><button id="r-delcol">− colour</button></div>
+  <div class="row"><button id="r-apply" class="go">Apply to selected keys</button><button id="r-off">Turn off</button></div>
+</section>
+
+<section id="t-Performance">
+  <div class="row"><label><input type="checkbox" id="p-rt"> Rapid trigger</label>
+    <label>Release <input type="range" id="p-rel" min="0.16" max="3.2" step="0.08" value="0.8"> <output id="p-relv"></output> mm</label>
+    <label>Actuation <input type="range" id="p-act" min="0.6" max="4" step="0.1" value="1.5"> <output id="p-actv"></output> mm</label></div>
+  <div class="row"><button id="p-apply" class="go">Apply to selected keys</button>
+    <input id="p-name" placeholder="preset name"><button id="p-save">Save preset</button><select id="p-presets"></select><button id="p-load">Load</button><button id="p-del">Delete</button></div>
+  <p id="p-cur" class="note"></p>
+  <h3>Snap pairs</h3><div id="snap"></div><button id="snap-apply" class="go">Apply snap pairs</button>
+</section>
+
+<section id="t-Keys">
+  <p>Select ONE key on the keyboard, then pick what it should do.</p>
+  <div class="row"><label>Key <b id="k-from">–</b></label>
+    <label>Becomes <select id="k-target"></select></label>
+    <label><input type="checkbox" id="k-dual"> as 2nd function (dual)</label>
+    <button id="k-apply" class="go">Remap</button><button id="k-reset">Reset this key</button></div>
+  <div id="k-list"></div>
+</section>
+
+<section id="t-Settings">
+  <div class="row"><label>Polling rate <select id="s-poll"></select></label><button id="s-poll-apply">Apply</button></div>
+  <div class="row"><label>Idle dim after <input type="number" id="s-idle" min="0" max="255" value="0" style="width:70px"> min (0 = off)</label><button id="s-idle-apply">Apply</button></div>
+  <div class="row"><label><input type="checkbox" id="s-win"> Disable Windows key / Alt-Tab</label>
+    <label><input type="checkbox" id="s-fn"> Disable Fn</label></div>
+  <div class="row"><label><input type="checkbox" id="s-start"> Start with Windows</label></div>
+  <div class="row"><button id="s-restore" class="danger">Restore defaults (this profile)</button></div>
+  <p class="note">Defaults: static white, brightness 100, no remaps, rapid trigger off, 8000 Hz. Actuation stays as read from the keyboard.</p>
+  <p class="note">Serial (read-only): <code id="s-serial">–</code> Firmware: <code id="s-fw">–</code></p>
+</section>
+
+<div id="toasts"></div>
+<script src="/static/app.js"></script>
+</body></html>
