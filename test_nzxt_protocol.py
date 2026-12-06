@@ -167,9 +167,12 @@ class Lighting(unittest.TestCase):
 
 class FinalUpdate(unittest.TestCase):
     def test_builders(self):
-        self.assertEqual(p.read_active_profile(), bytes([0x81, 0, 0x44]))
-        self.assertEqual(p.read_firmware(), bytes([0x81, 0, 0x01]))
-        self.assertEqual(p.read_serial(), bytes([0x81, 0, 0x03]))
+        # CAM sends 43 81 00 03 etc.: "81 00" is the packet header, the body is one byte
+        self.assertEqual(p.read_active_profile(), bytes([0x44]))
+        self.assertEqual(p.read_firmware(), bytes([0x01]))
+        self.assertEqual(p.read_serial(), bytes([0x03]))
+        self.assertEqual(p.split(p.read_serial())[0], pkt("438100", "03"))
+        self.assertEqual(p.split(p.read_active_profile())[0], pkt("438100", "44"))
         self.assertEqual(p.read_idle(2), bytes([0x5A, 2]))
         self.assertEqual(p.idle(999, 1), bytes([0x5B, 1, 255]))
         self.assertEqual(p.idle(-5, 1), bytes([0x5B, 1, 0]))

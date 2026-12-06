@@ -409,18 +409,19 @@ def switch_profile(profile, win, fn):
 
 
 def read_serial():
-    """81 00 03. Reply body: 16 bytes, the serial number (no status byte). Read only."""
-    return bytes([0x81, 0x00, 0x03])
+    """Body 03 (CAM's packet is 43 81 00 03: 81 00 is the packet header). Reply body: 16 bytes,
+    the serial number (no status byte). Read only."""
+    return bytes([0x03])
 
 
 def read_firmware():
-    """81 00 01. Reply body: raw version bytes, shown as hex. Read only."""
-    return bytes([0x81, 0x00, 0x01])
+    """Body 01 (packet 43 81 00 01). Reply body: raw version bytes, shown as hex. Read only."""
+    return bytes([0x01])
 
 
 def read_active_profile():
-    """81 00 44. Reply body: the active profile byte 00-03."""
-    return bytes([0x81, 0x00, 0x44])
+    """Body 44 (packet 43 81 00 44). Reply body: the active profile byte 00-03."""
+    return bytes([0x44])
 
 
 def read_idle(profile=1):
