@@ -239,6 +239,17 @@ class Effects(Base):
         self.assertEqual(sent(0x45)[-1], bytes([0x45, 1]))
 
 
+class Layout(Base):
+    def test_drawing_data(self):
+        r = client.get("/api/layout").json()
+        self.assertEqual(len(r["ring"]), 45)
+        self.assertEqual(set(r["rects"]), set(r["layout"]))
+        self.assertEqual(r["display"]["47"], "NZXT")
+        self.assertEqual(r["display"]["90"], "Fn")
+        self.assertEqual(r["groups"]["WASD"], [34, 49, 50, 51])
+        self.assertEqual(r["names"]["47"], "f14 but the custom keycap says just NZXT on it")   # key_map.json untouched
+
+
 class State(Base):
     def test_state_survives_a_failing_global_read(self):
         KB.mute_global = True

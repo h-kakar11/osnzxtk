@@ -14,7 +14,7 @@ py -3.13 app.py
 ```
 A tray icon appears. Left-click it (or choose "Open panel") to open the browser UI. Close NZXT CAM first, or use the panel's "Close CAM" button, because CAM holds the keyboard's HID interface.
 
-Tests: `py -3.13 -m unittest`
+Tests: `py -3.13 -m unittest` (they use `fake_hid.py`, a simulated keyboard; nothing touches a real device).
 
 ## Add an effect
 Drop a file in `effects/` (names starting with `_` are ignored). It needs:

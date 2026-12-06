@@ -19,7 +19,8 @@ from starlette.concurrency import run_in_threadpool
 
 import nzxt_protocol as p
 from device import Device, DeviceError
-from layout import LAYOUT
+import layout
+from layout import DISPLAY, GROUPS, LAYOUT
 
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT))
@@ -277,7 +278,11 @@ def api_status():
 @app.get("/api/layout")
 def api_layout():
     return {"layout": {str(k): v for k, v in LAYOUT.items()}, "names": KEYMAP,
-            "polling": sorted(p.POLLING, reverse=True)}
+            "polling": sorted(p.POLLING, reverse=True),
+            "display": {str(k): v for k, v in DISPLAY.items()},
+            "rects": {str(k): v for k, v in layout.rects().items()},
+            "ring": {str(k): v for k, v in layout.ring().items()},
+            "groups": GROUPS, "bounds": layout.BOUNDS}
 
 
 @app.get("/api/active")
