@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 import nzxt_protocol as p
 from device import Device, DeviceError
@@ -26,10 +28,27 @@ SETTINGS = ROOT / "settings.json"
 LNK = Path(os.environ.get("APPDATA", ".")) / r"Microsoft\Windows\Start Menu\Programs\Startup\NZXT Panel.lnk"
 KEYMAP = json.loads((ROOT / "key_map.json").read_text(encoding="utf-8"))
 
+
+
+def already_running():
+    """True if another panel answers on our port (a second copy must not grab the keyboard)."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/status", timeout=1) as r:
+            return "connected" in json.load(r)
+    except Exception:
+        return False
+
+
+if __name__ == "__main__" and already_running():   # before Device() opens the keyboard
+    webbrowser.open(f"http://127.0.0.1:{PORT}/")
+    sys.exit(0)
+
 dev = Device()
 lock = threading.Lock()
 cache = {}              # profile -> state dict
 glob = {}               # brightness + serial
+glob_fail = {"at": 0.0, "msg": ""}   # last failed read_global: do not retry on every request
+known = {"active": None}             # last active profile the keyboard reported (read 44)
 live = {"name": None, "paused": False, "stop": None}
 
 
@@ -48,31 +67,85 @@ def save(d):
 
 
 # ---------- helpers ----------
-def res(ok, verified=None, message=""):
-    return {"ok": ok, "verified": verified, "message": message}
+def res(ok, verified=None, message="", details=None):
+    r = {"ok": ok, "verified": verified, "message": message}
+    if details:
+        r["details"] = details
+    return r
+
+
+def fail(e):
+    """An exception -> a result the UI can show (never an HTTP 500)."""
+    if isinstance(e, DeviceError):
+        return res(False, None, str(e))
+    if isinstance(e, KeyError):
+        return res(False, None, f"bad value: missing or unknown {e}")
+    if isinstance(e, (ValueError, TypeError, AttributeError)):
+        return res(False, None, f"bad value: {e}")
+    return res(False, None, f"{type(e).__name__}: {e}")
 
 
 def run(fn):
     """Run on the device thread; turn errors into a result the UI can show."""
     try:
         return dev.submit(fn)
-    except DeviceError as e:
-        return res(False, None, str(e))
-    except (ValueError, KeyError, TypeError) as e:
-        return res(False, None, f"bad value: {e}")
     except Exception as e:
-        return res(False, None, f"{type(e).__name__}: {e}")
+        return fail(e)
 
 
-def done(P, ok, same):
+def post(path):
+    """POST endpoint taking a JSON object. The handler may build packets (and so raise
+    ValueError); that comes back as {"ok": false, ...}, not as an HTTP 500."""
+    def deco(fn):
+        async def ep(req: Request):
+            try:
+                b = await req.json()
+                if not isinstance(b, dict):
+                    raise ValueError("the request body must be a JSON object")
+                return await run_in_threadpool(fn, b)
+            except Exception as e:
+                return fail(e)
+        app.post(path)(ep)
+        return fn
+    return deco
+
+
+def done(P, ok, same, details=None):
     cache.pop(P, None)
     if not ok:
-        return res(False, None, "keyboard did not confirm the write")
-    return res(True, bool(same), "verified" if same else "MISMATCH: read-back differs")
+        return res(False, None, "keyboard did not confirm the write", details)
+    return res(True, bool(same), "verified" if same else "MISMATCH: read-back differs", details)
+
+
+def hx(b):
+    return "none" if b is None else bytes(b).hex(" ")
+
+
+def active_profile():
+    """The keyboard's active profile (read 44). settings.json only if the keyboard cannot say."""
+    try:
+        a = dev.submit(lambda d: d.read_active(), 10)
+        if a in range(4):
+            known["active"] = a
+            return a
+    except Exception:
+        pass
+    return load().get("active_profile", 0)
+
+
+def active_in(d):
+    """Same, inside a device job."""
+    try:
+        a = d.read_active()
+    except DeviceError:
+        a = None
+    return a if a in range(4) else load().get("active_profile", 0)
 
 
 def prof(b):
-    P = b.get("profile", load().get("active_profile", 0))
+    P = b.get("profile")
+    if P is None:
+        P = active_profile()
     if isinstance(P, bool) or not isinstance(P, int) or not 0 <= P <= 3:
         raise ValueError("profile must be 0-3")
     return P
@@ -89,7 +162,7 @@ def cam_pids():
 def status():
     cam = any((x.info["name"] or "").lower() == "nzxt cam.exe" for x in cam_pids())
     return {"connected": dev.connected, "cam": cam, "effect": live["name"], "paused": live["paused"],
-            "profile": load().get("active_profile", 0)}
+            "profile": known["active"] if known["active"] is not None else load().get("active_profile", 0)}
 
 
 # ---------- reading ----------
@@ -100,15 +173,21 @@ def read_state(P):
 
 
 def preload():
+    """Read the keyboard once it is connected. On an error: say so, then wait longer each time."""
+    delay = 2
     while True:
         try:
-            if dev.connected and not glob:
-                glob.update(dev.submit(lambda d: d.read_global(), 30))
+            if dev.connected and (not glob or any(P not in cache for P in range(4))):
+                if not glob:
+                    glob.update(dev.submit(lambda d: d.read_global(), 30))
                 for P in range(4):
-                    read_state(P)
-        except Exception:
-            pass
-        time.sleep(2)
+                    if P not in cache:
+                        read_state(P)
+            delay = 2
+        except Exception as e:
+            delay = min(delay * 2, 60)
+            print(f"keyboard read failed ({type(e).__name__}: {e}); trying again in {delay} s", flush=True)
+        time.sleep(delay)
 
 
 # ---------- effects ----------
@@ -127,7 +206,21 @@ def discover():
     return out
 
 
-def stop_effect(restore=True):
+def restore_profile(timeout=15):
+    """Reload the saved profile (45 P and the locks): live frames are gone, the keys show it again."""
+    def back(d):
+        P = active_in(d)
+        win = d.read(p.read_win_lock(P), P)[0]
+        fn = d.read(p.read_fn_lock(P), P)[0]
+        for b in p.switch_profile(P, win, fn):
+            d.write(b)
+    try:
+        dev.submit(back, timeout)
+    except Exception as e:
+        print("could not reload the saved profile:", e, flush=True)
+
+
+def stop_effect(restore=True, timeout=15):
     if live["stop"]:
         live["stop"].set()
         live["stop"] = None
@@ -135,16 +228,7 @@ def stop_effect(restore=True):
     live["name"], live["paused"] = None, False
     dev.set_frame(None)
     if was and restore:
-        def back(d):
-            P = load().get("active_profile", 0)
-            win = d.read(p.read_win_lock(P), P)[0]
-            fn = d.read(p.read_fn_lock(P), P)[0]
-            for b in p.switch_profile(P, win, fn):
-                d.write(b)
-        try:
-            dev.submit(back)
-        except Exception:
-            pass
+        restore_profile(timeout)
 
 
 def start_effect(name, options):
@@ -156,16 +240,19 @@ def start_effect(name, options):
     live.update(name=name, paused=False, stop=ev)
 
     def loop():
-        t0 = time.time()
+        t0, failed = time.time(), False
         while not ev.is_set():
             if not live["paused"]:
                 try:
                     dev.set_frame(frame(time.time() - t0))
                 except Exception as e:
-                    print("effect error:", e)
+                    print("effect error:", e, flush=True)
+                    failed = True
                     break
             time.sleep(1 / 60)
         getattr(frame, "close", lambda: None)()
+        if failed and live["stop"] is ev:     # do not leave the keys frozen on the last frame
+            stop_effect()
     threading.Thread(target=loop, daemon=True).start()
 
 
@@ -198,6 +285,7 @@ def api_active():
     try:
         a = dev.submit(lambda d: d.read_active(), 10)
         if a in range(4):
+            known["active"] = a
             return {"ok": True, "profile": a}
     except Exception:
         pass
@@ -205,82 +293,108 @@ def api_active():
 
 
 @app.get("/api/state")
-def api_state(profile: int = 0, refresh: bool = False):
-    P = prof({"profile": profile})
-    if refresh:
-        cache.pop(P, None)
+def api_state(profile: int | None = None, refresh: bool = False):
     try:
+        P = prof({"profile": profile})
+        if refresh:
+            cache.pop(P, None)
         st = cache.get(P) or read_state(P)
-        if not glob:
-            glob.update(dev.submit(lambda d: d.read_global(), 30))
-        return {"ok": True, "state": st, "global": glob}
     except Exception as e:
-        return res(False, None, str(e))
+        return fail(e)
+    out = {"ok": True, "state": st, "global": glob}
+    if not glob:      # serial / brightness may fail on their own: the profile state is still good
+        if time.time() - glob_fail["at"] < 30 and glob_fail["msg"]:
+            out["error"] = glob_fail["msg"]
+        else:
+            try:
+                glob.update(dev.submit(lambda d: d.read_global(), 30))
+            except Exception as e:
+                glob_fail.update(at=time.time(), msg=f"could not read brightness / serial / firmware: {e}")
+                out["error"] = glob_fail["msg"]
+    return out
 
 
-@app.post("/api/profile")
-async def api_profile(req: Request):
-    P = prof(await req.json())
+@post("/api/profile")
+def api_profile(b):
+    P = prof(b)
 
     def job(d):
         win = d.read(p.read_win_lock(P), P)[0]
         fn = d.read(p.read_fn_lock(P), P)[0]
-        ok = all([d.write(b) for b in p.switch_profile(P, win, fn)])
-        return res(ok, None, f"active profile {P + 1}" if ok else "switch failed")
+        ok = all([d.write(x) for x in p.switch_profile(P, win, fn)])
+        a = d.read_active()
+        r = done(P, ok, a == P, f"keyboard reports profile {a + 1}" if a in range(4) else f"keyboard reports {a}")
+        r["active"] = a
+        return r
     r = run(job)
-    if r["ok"]:
+    a = r.get("active")
+    if a in range(4):
+        known["active"] = a
         s = load()
-        s["active_profile"] = P
+        s["active_profile"] = a
         save(s)
     return r
 
 
-@app.post("/api/lighting")
-async def api_lighting(req: Request):
-    b = await req.json()
+@post("/api/lighting")
+def api_lighting(b):
     P, zone = prof(b), b["zone"]
-    layers = b.get("layers") or []
-    body = p.lighting(zone, [p.layer(x, zone) for x in layers], P) if layers else p.lighting_off(zone, P)
+    if zone not in p.ZONES:
+        raise ValueError(f"unknown zone: {zone!r}")
+    layers = [build_layer(x, zone) for x in b.get("layers") or []]
+    body = p.lighting(zone, layers, P) if layers else p.lighting_off(zone, P)
 
     def job(d):
         ok = d.write(body)
-        if not layers:
-            return done(P, ok, True)
         got = d.read(p.read_lighting(zone, P), P)
-        return done(P, ok, got == body[2:])
+        same = got == body[2:] if layers else got is None   # off: 02 (empty) is the answer
+        return done(P, ok, same, None if same else f"sent {hx(body[2:])}; read {hx(got)}")
     return run(job)
 
 
-@app.post("/api/brightness")
-async def api_brightness(req: Request):
-    b = await req.json()
+def build_layer(x, zone):
+    """A layer spec for p.layer(), or {"raw": hex} = one layer exactly as read from the keyboard."""
+    if "mode" not in x and "raw" in x:
+        raw = bytes.fromhex(x["raw"])
+        if len(p.split_layers(raw)) != 1:
+            raise ValueError("raw must be exactly one layer")
+        return raw
+    return p.layer(x, zone)
+
+
+@post("/api/brightness")
+def api_brightness(b):
     zone, v = b["zone"], int(max(0, min(100, b["value"])))
+    body = p.brightness(zone, v)
 
     def job(d):
-        ok = d.write(p.brightness(zone, v))
+        ok = d.write(body)
         got = d.raw_read(p.read_brightness(zone))[0]
         glob.setdefault("brightness", {})[zone] = got
-        return done(0, ok, got == v)
+        return done(0, ok, got == v, f"wrote {v}; read {got}")
     return run(job)
 
 
-@app.post("/api/reactive")
-async def api_reactive(req: Request):
-    b = await req.json()
+@post("/api/reactive")
+def api_reactive(b):
     P = prof(b)
     if not b.get("spec"):
-        return run(lambda d: done(P, d.write(p.reactive_off(P)), True))
+        def off(d):
+            ok = d.write(p.reactive_off(P))
+            return done(P, ok, d.read(p.read_reactive(P), P) is None)   # 02 = empty = off
+        return run(off)
     body = p.reactive(b["spec"], P)
 
     def job(d):
         ok = d.write(body)
-        return done(P, ok, d.read(p.read_reactive(P), P) == body[2:])
+        got = d.read(p.read_reactive(P), P)
+        same = got == body[2:]
+        return done(P, ok, same, None if same else f"sent {hx(body[2:])}; read {hx(got)}")
     return run(job)
 
 
-@app.post("/api/perf")
-async def api_perf(req: Request):
-    b = await req.json()
+@post("/api/perf")
+def api_perf(b):
     P = prof(b)
     ents = [(int(e["key"]), bool(e["rt"]), rel_raw(e["release"]) if e["rt"] else 0, p.actuation_raw(float(e["act"])))
             for e in b["entries"]]
@@ -295,22 +409,25 @@ async def api_perf(req: Request):
     return run(job)
 
 
-@app.post("/api/snap")
-async def api_snap(req: Request):
-    b = await req.json()
+@post("/api/snap")
+def api_snap(b):
+    """The keyboard has 3 fixed slots (on/off, key 1, key 2): more than 3 is refused."""
     P = prof(b)
     body = p.snap([tuple(x) for x in b["pairs"]], P)
 
     def job(d):
         ok = d.write(body)
-        return done(P, ok, d.read_snap(P) == body[3:])
+        got = d.read_snap(P)
+        same = got == body[3:]
+        return done(P, ok, same, None if same else f"sent {hx(body[3:])}; read {hx(got)}")
     return run(job)
 
 
-@app.post("/api/remap")
-async def api_remap(req: Request):
-    b = await req.json()
+@post("/api/remap")
+def api_remap(b):
     P, key, target = prof(b), int(b["key"]), int(b["target"])
+    if b.get("dual") and b.get("media"):
+        raise ValueError("a media key cannot be a hold function")
     if b.get("dual"):
         body = p.dual(key, target, P)
 
@@ -329,22 +446,27 @@ async def api_remap(req: Request):
     return run(job)
 
 
-@app.post("/api/reset")
-async def api_reset(req: Request):
-    b = await req.json()
+@post("/api/reset")
+def api_reset(b):
     P, key = prof(b), int(b["key"])
     bodies = p.reset_remap(key, P)
 
     def job(d):
         ok = d.wrapped(P, bodies)
-        gone = key not in [k for k, _, _ in p.parse_remaps(d.read(p.read_remaps(P), P))]
-        return done(P, ok, gone)
+        # Not known yet which one the keyboard does: the key leaves the 53 list, or it stays
+        # as type 04 with the key itself as target. Anything else is a mismatch.
+        listed = [k for k, _, _ in p.parse_remaps(d.read(p.read_remaps(P), P))]
+        same = key not in listed
+        if not same:
+            r = d.read(p.read_remap(key, 0, P), P)
+            same = r is not None and len(r) >= 2 and r[0] == 4 and r[1] == key
+        return done(P, ok, same)
     return run(job)
 
 
-def setting(read, build, conv):
-    async def ep(req: Request):
-        b = await req.json()
+def setting(path, read, build, conv):
+    @post(path)
+    def ep(b):
         P, v = prof(b), b["value"]
         body = build(v, P)
 
@@ -352,26 +474,30 @@ def setting(read, build, conv):
             ok = d.write(body)
             return done(P, ok, d.read(read(P), P)[0] == conv(v))
         return run(job)
-    return ep
 
 
-app.post("/api/polling")(setting(p.read_polling, p.polling, lambda v: p.POLLING[int(v)]))
-app.post("/api/idle")(setting(p.read_idle, lambda v, P: p.idle(v, P), lambda v: max(0, min(255, int(v)))))
-app.post("/api/win")(setting(p.read_win_lock, p.win_lock, int))
-app.post("/api/fn")(setting(p.read_fn_lock, p.fn_lock, int))
+setting("/api/polling", p.read_polling, p.polling, lambda v: p.POLLING[int(v)])
+setting("/api/idle", p.read_idle, lambda v, P: p.idle(v, P), lambda v: max(0, min(255, int(v))))
+setting("/api/win", p.read_win_lock, p.win_lock, int)
+setting("/api/fn", p.read_fn_lock, p.fn_lock, int)
 
 
-@app.post("/api/restore")
-async def api_restore(req: Request):
-    """Static white, brightness 100, no remaps, rapid trigger off, 8000 Hz. Actuation stays as read."""
-    P = prof(await req.json())
+@post("/api/restore")
+def api_restore(b):
+    """Static white, brightness 100, NO key binds at all (media binds on End, PgUp, PgDn, Insert,
+    Scroll Lock and Pause too), snap pairs off, Win and Fn locks off, rapid trigger off, 8000 Hz.
+    Actuation stays as read."""
+    P = prof(b)
 
     def job(d):
         oks = []
         for z in p.ZONES:
             oks.append(d.write(p.brightness(z, 100)))
             oks.append(d.write(p.lighting(z, [p.layer({"mode": "static", "colours": [[255, 255, 255]]}, z)], P)))
-        for key in [k for k, _, _ in p.parse_remaps(d.read(p.read_remaps(P), P) or b"")]:
+        oks.append(d.write(p.snap([], P)))
+        oks.append(d.write(p.win_lock(False, P)))
+        oks.append(d.write(p.fn_lock(False, P)))
+        for key in [k for k, _, _ in p.parse_remaps(d.read(p.read_remaps(P), P))]:
             oks.append(d.wrapped(P, p.reset_remap(key, P)))
         oks.append(d.write(p.polling(8000, P)))
         ents = [(k, False, 0, a) for k, _, _, a, m in p.parse_perf(d.raw_read(p.read_perf(P)))
@@ -388,15 +514,15 @@ def api_effects():
             "running": live["name"], "paused": live["paused"]}
 
 
-@app.post("/api/effects/start")
-async def api_fx_start(req: Request):
-    b = await req.json()
+@post("/api/effects/start")
+def api_fx_start(b):
     try:
         start_effect(b["name"], b.get("options"))
         return res(True, None, f"running {b['name']}")
     except Exception as e:
         stop_effect(restore=False)
-        return res(False, None, f"{type(e).__name__}: {e}")
+        restore_profile()          # the previous effect's last frame must not stay on the keys
+        return fail(e)
 
 
 @app.post("/api/effects/stop")
@@ -428,9 +554,9 @@ def api_startup_get():
     return {"enabled": LNK.exists()}
 
 
-@app.post("/api/startup")
-async def api_startup(req: Request):
-    on = (await req.json())["value"]
+@post("/api/startup")
+def api_startup(b):
+    on = b["value"]
     if not on:
         LNK.unlink(missing_ok=True)
         return res(True, None, "removed from startup")
@@ -447,19 +573,18 @@ def api_presets():
     return load().get("presets", {})
 
 
-@app.post("/api/presets")
-async def api_preset_save(req: Request):
-    b = await req.json()
+@post("/api/presets")
+def api_preset_save(b):
     s = load()
     s.setdefault("presets", {})[str(b["name"])[:40]] = b["data"]
     save(s)
     return res(True, None, "preset saved")
 
 
-@app.post("/api/presets/delete")
-async def api_preset_del(req: Request):
+@post("/api/presets/delete")
+def api_preset_del(b):
     s = load()
-    s.get("presets", {}).pop((await req.json())["name"], None)
+    s.get("presets", {}).pop(b["name"], None)
     save(s)
     return res(True, None, "preset deleted")
 
@@ -477,7 +602,7 @@ def main():
     import pystray
     from PIL import Image, ImageDraw
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning", log_config=None))
     threading.Thread(target=server.run, daemon=True).start()
     threading.Thread(target=preload, daemon=True).start()
 
@@ -490,7 +615,7 @@ def main():
         webbrowser.open(f"http://127.0.0.1:{PORT}/")
 
     def quit_(icon, *_):
-        stop_effect(restore=False)
+        stop_effect(timeout=5)          # reload the saved profile: no frozen live frame
         dev.stop = True
         server.should_exit = True
         icon.stop()

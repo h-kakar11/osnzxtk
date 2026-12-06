@@ -45,7 +45,8 @@ REACTIVE = {"ripple": 0x07, "fade": 0x08, "line": 0x09}
 TRIGGERS = {"press": 0x00, "release": 0x03}  # captures: 00 = press (the task text said 02)
 POLLING = {8000: 0x00, 4000: 0x01, 2000: 0x02, 1000: 0x03, 500: 0x04, 250: 0x05, 125: 0x06}
 COPILOT = 95                            # remap target that is not a physical key
-NOT_TARGETS = {0x30}                    # Caps Lock can be remapped from, never to
+NOT_TARGETS = {0x30, 0x5A}              # Caps Lock and Fn: never a target (Caps may be a source)
+NOT_SOURCES = {0x5A}                    # Fn (key 90) is never remapped: never tested in CAM
 RT_ON, RT_OFF = 0x02, 0x00              # key performance MODE byte (01 was read once: unknown)
 RELEASE_MAX = 0x27                      # 3.20 mm
 ACT_MAX = 0x27                          # 4.0 mm
@@ -404,7 +405,7 @@ def read_fn_lock(profile=1):
 
 def switch_profile(profile, win, fn):
     """Make an onboard profile active, as CAM does: 45 P, then that profile's current Win
-    lock and Fn lock again. There is no known read-back for the active profile."""
+    lock and Fn lock again. Read it back with read_active_profile() (body 44)."""
     return [bytes([0x45, _profile(profile)]), win_lock(win, profile), fn_lock(fn, profile)]
 
 
@@ -438,6 +439,8 @@ def idle(minutes, profile=1):
 def snap(pairs, profile=1):
     """88 01 P 03 + 3 slots of [01 00 00 KEY1 KEY2]; an off slot is 5 zero bytes.
     pairs: up to 3 (on, key1, key2); missing slots are off."""
+    if len(pairs) > 3:
+        raise ValueError(f"the keyboard has 3 snap slots, not {len(pairs)}")
     body = bytearray([0x88, 0x01, _profile(profile), 0x03])
     for i in range(3):
         on, k1, k2 = pairs[i] if i < len(pairs) else (0, 0, 0)
@@ -477,15 +480,21 @@ def _target(target, media):
     return 0x04
 
 
+def _source(key):
+    if _key(key) in NOT_SOURCES:
+        raise ValueError(f"key {key} (Fn) cannot be remapped")
+    return key
+
+
 def remap(key, target, profile=1, media=False):
     """50 P KEY 00 TYPE TARGET. TYPE 04: KEY acts as the key TARGET (or Copilot 95).
     TYPE 03 (media=True): 00 00 vol up, 01 vol down, 02 play/pause, 03 stop, 04 mute, 05 next, 06 previous."""
-    return bytes([0x50, _profile(profile), _key(key), 0x00, _target(target, media), target])
+    return bytes([0x50, _profile(profile), _source(key), 0x00, _target(target, media), target])
 
 
 def dual(key, target, profile=1):
     """Dual function (on hold): 96 P KEY 00 04 TARGET. Read it with `97`, reset with `98`."""
-    return bytes([0x96, _profile(profile), _key(key), 0x00, _target(target, False), target])
+    return bytes([0x96, _profile(profile), _source(key), 0x00, _target(target, False), target])
 
 
 def reset_remap(key, profile=1):

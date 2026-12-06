@@ -89,6 +89,16 @@ class Builders(unittest.TestCase):
             p.remap(0x21, 7, media=True)
         p.remap(0x30, 0x31)  # Caps Lock may be remapped FROM
 
+    def test_snap_has_three_slots(self):
+        with self.assertRaises(ValueError):
+            p.snap([(1, 5, 6)] * 4)
+        self.assertEqual(len(p.snap([(1, 5, 6)] * 3)), 4 + 15)
+
+    def test_fn_is_never_remapped(self):
+        for call in (lambda: p.remap(90, 5), lambda: p.remap(5, 90), lambda: p.dual(90, 5), lambda: p.dual(5, 90)):
+            with self.assertRaises(ValueError):
+                call()
+
     def test_reads(self):
         self.assertEqual(p.split(p.read_brightness("keys"))[0], pkt("438200", "4000"))
         self.assertEqual(p.split(p.read_polling(2))[0], pkt("438200", "5c02"))
@@ -183,6 +193,8 @@ class FinalUpdate(unittest.TestCase):
         self.assertFalse(hasattr(p, "POLLING_UNVERIFIED"))
 
     def test_fps(self):
+        import fake_hid
+        fake_hid.install()          # device.py imports hid
         import device
         self.assertEqual([device.fps_for(n) for n in (1, 2, 3, 4)], [30, 15, 10, 10])
 
