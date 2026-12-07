@@ -88,10 +88,9 @@ class Device:
                     continue
                 try:
                     f.set_result(fn(self))
-                except (OSError, ValueError) as e:
-                    if isinstance(e, OSError):
-                        raise
-                    f.set_exception(e)
+                except OSError:
+                    f.set_exception(DeviceError("keyboard disconnected"))
+                    raise
                 except Exception as e:
                     f.set_exception(e)
             except OSError:          # unplugged: reconnect on the next loop
@@ -191,6 +190,8 @@ class Device:
         out["win_lock"] = self.read(p.read_win_lock(P), P)[0]
         out["fn_lock"] = self.read(p.read_fn_lock(P), P)[0]
         out["perf"] = [list(e) for e in p.parse_perf(self.raw_read(p.read_perf(P)))]
+        out["perf_info"] = {str(k): {"act": p.actuation_mm(a), "rt": m != 0, "release": p.release_mm(b1) if m else None}
+                            for k, b1, _, a, m in out["perf"] if k in p.KEY_BITS}
         snap = self.read_snap(P)
         out["snap"] = p.parse_snap(snap) if snap else []
         out["snap_hex"] = snap.hex() if snap else ""
@@ -212,4 +213,7 @@ class Device:
                 "firmware": self.raw_read(p.read_firmware()).hex(" ")}
 
     def read_active(self):
-        return self.raw_read(p.read_active_profile())[0]
+        r = self.raw_read(p.read_active_profile())
+        if not r:
+            raise DeviceError("no reply")
+        return r[0]

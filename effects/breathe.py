@@ -4,13 +4,14 @@ import math
 from layout import LAYOUT
 
 NAME = "Breathe"
-OPTIONS = {"colour": {"type": "colour", "default": "#a000ff"},
+OPTIONS = {"colour": {"type": "colour", "default": [160, 0, 255]},
            "speed": {"type": "range", "min": 0.1, "max": 2, "step": 0.1, "default": 0.4, "label": "cycles/s"},
            "bands": {"type": "range", "min": 1, "max": 6, "step": 1, "default": 1, "label": "colour bands (1 = fastest)"}}
 
 
 def effect(keys, o):
-    r, g, b = bytes.fromhex(o["colour"].lstrip("#"))
+    c = o["colour"]   # [r, g, b] from the page, or "#rrggbb"
+    r, g, b = bytes.fromhex(c.lstrip("#")) if isinstance(c, str) else (max(0, min(255, int(v))) for v in c)
     n = int(o["bands"])
     band = {k: min(n - 1, int(LAYOUT.get(k, (0, 0))[0] / 17 * n)) for k in keys}
 
